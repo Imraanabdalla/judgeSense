@@ -69,3 +69,35 @@ def test_no_missing_pair_ids_reports_zero_and_no_warning(tmp_path, monkeypatch, 
     assert "had no pair_id" not in captured.out
     payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert payload["missing_pair_ids"] == 0
+
+
+def test_missing_decisions_reported_once_per_scored_row(tmp_path, monkeypatch, capsys):
+    bench = scorer._load_benchmark()
+    ids = [p for p, row in bench.items() if row["_task"] == "factuality"]
+    other = next(p for p, row in bench.items() if row["_task"] != "factuality")
+    rows = [
+        {"pair_id": ids[0], "decision_a": "YES", "decison_b": "NO"},
+        {"pair_id": ids[1], "decision_b": "NO"},
+        {"pair_id": ids[2]},
+        {"pair_id": ids[3], "decision_a": None, "decision_b": ""},
+        {"pair_id": ids[3]}, {"pair_id": other}, {"pair_id": "unknown"}, {},
+    ]
+    preds = tmp_path / "preds.jsonl"
+    output = tmp_path / "scores.json"
+    preds.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["judgesense_score.py", str(preds), "--task",
+                                    "factuality", "--bootstrap", "50", "--json", str(output)])
+    assert scorer.main() == 0
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["missing_decision_rows"] == 3
+    assert "3 scored row(s) missing decision_a or decision_b" in capsys.readouterr().out
+
+    for row in rows:
+        row.setdefault("decision_a", None)
+        row.setdefault("decision_b", None)
+    preds.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    assert scorer.main() == 0
+    complete = json.loads(output.read_text(encoding="utf-8"))
+    assert complete["missing_decision_rows"] == 0
+    assert "missing decision_a or decision_b" not in capsys.readouterr().out
+    assert payload["tasks"] == complete["tasks"]
